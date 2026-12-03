@@ -1,6 +1,6 @@
 //! SigmaOS-apt-key — GPG keyring fingerprint management.
 //!
-//! Inspired by Debian's `apt-key`: manages the trusted keyring used to verify
+//! SigmaOS-native component's `apt-key`: manages the trusted keyring used to verify
 //! package signatures — adding, listing, and removing keys by fingerprint or
 //! key id. This is the mechanism layer: it stores key records and validates
 //! fingerprint shapes; actual cryptographic verification is delegated to the
