@@ -24,6 +24,12 @@ pub enum ComponentError {
     /// The key was not found in the keyring.
     #[error("key not found: {0}")]
     NotFound(String),
+    /// Filesystem failure during persistence.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// A malformed line in the keyring file (1-based line number).
+    #[error("corrupt keyring line {0}")]
+    CorruptLine(usize),
 }
 
 /// Result alias for component operations.
@@ -50,6 +56,19 @@ impl fmt::Display for Trust {
             Trust::Marginal => "marginal",
             Trust::Never => "never",
         })
+    }
+}
+
+impl std::str::FromStr for Trust {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "ultimate" => Ok(Trust::Ultimate),
+            "full" => Ok(Trust::Full),
+            "marginal" => Ok(Trust::Marginal),
+            "never" => Ok(Trust::Never),
+            _ => Err(()),
+        }
     }
 }
 
@@ -97,29 +116,47 @@ impl Keyring {
 
     /// Derive the 16-char long key id from a 40-char fingerprint.
     pub fn key_id_of(fingerprint: &str) -> String {
-        fingerprint.chars().rev().take(16).collect::<String>().chars().rev().collect()
+        fingerprint
+            .chars()
+            .rev()
+            .take(16)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect()
     }
 
     /// Add a key. `fingerprint` may be in any accepted form.
-    pub fn add(&mut self, fingerprint: &str, trust: Trust, comment: &str) -> ComponentResult<String> {
+    pub fn add(
+        &mut self,
+        fingerprint: &str,
+        trust: Trust,
+        comment: &str,
+    ) -> ComponentResult<String> {
         let fp = Self::normalize_fingerprint(fingerprint)?;
         if self.keys.contains_key(&fp) {
             return Err(ComponentError::Duplicate(fp));
         }
         let kid = Some(Self::key_id_of(&fp));
-        self.keys.insert(fp.clone(), Key {
-            fingerprint: fp.clone(),
-            key_id: kid,
-            trust,
-            comment: comment.to_string(),
-        });
+        self.keys.insert(
+            fp.clone(),
+            Key {
+                fingerprint: fp.clone(),
+                key_id: kid,
+                trust,
+                comment: comment.to_string(),
+            },
+        );
         Ok(fp)
     }
 
     /// Remove a key by fingerprint (any accepted form).
     pub fn remove(&mut self, fingerprint: &str) -> ComponentResult<()> {
         let fp = Self::normalize_fingerprint(fingerprint)?;
-        self.keys.remove(&fp).map(|_| ()).ok_or(ComponentError::NotFound(fp))
+        self.keys
+            .remove(&fp)
+            .map(|_| ())
+            .ok_or(ComponentError::NotFound(fp))
     }
 
     /// Look up a key by fingerprint.
@@ -131,7 +168,10 @@ impl Keyring {
     /// Update a key's trust level.
     pub fn set_trust(&mut self, fingerprint: &str, trust: Trust) -> ComponentResult<()> {
         let fp = Self::normalize_fingerprint(fingerprint)?;
-        let k = self.keys.get_mut(&fp).ok_or(ComponentError::NotFound(fp.clone()))?;
+        let k = self
+            .keys
+            .get_mut(&fp)
+            .ok_or(ComponentError::NotFound(fp.clone()))?;
         k.trust = trust;
         Ok(())
     }
@@ -155,6 +195,52 @@ impl Keyring {
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
+
+    /// Persist the keyring to `path` (one `fingerprint<TAB>trust<TAB>comment`
+    /// line per key, comments flattened to spaces).
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut out = String::new();
+        for k in self.list() {
+            let comment = k.comment.replace(['\t', '\n', '\r'], " ");
+            out.push_str(&format!("{}\t{}\t{}\n", k.fingerprint, k.trust, comment));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, out)
+    }
+
+    /// Load a keyring written by [`Keyring::save_to`]. A missing file
+    /// yields an empty keyring; malformed lines are rejected.
+    pub fn load_from(path: &std::path::Path) -> Result<Self, ComponentError> {
+        let mut ring = Keyring::new();
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ring),
+            Err(e) => return Err(ComponentError::Io(e)),
+        };
+        for (lineno, line) in text.lines().enumerate() {
+            let bad = || ComponentError::CorruptLine(lineno + 1);
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [fp, trust, comment @ ..] = fields.as_slice() else {
+                return Err(bad());
+            };
+            if fp.is_empty() {
+                return Err(bad());
+            }
+            let trust: Trust = trust.parse().map_err(|_| bad())?;
+            ring.keys.insert(
+                (*fp).to_string(),
+                Key {
+                    fingerprint: (*fp).to_string(),
+                    key_id: Some(Keyring::key_id_of(fp)),
+                    trust,
+                    comment: comment.join(" "),
+                },
+            );
+        }
+        Ok(ring)
+    }
 }
 
 #[cfg(test)]
@@ -172,7 +258,8 @@ mod tests {
         );
         // spaced/colon grouped form
         assert_eq!(
-            Keyring::normalize_fingerprint("1234 5678 90ab cdef 1234 5678 90ab cdef 1234 5678").unwrap(),
+            Keyring::normalize_fingerprint("1234 5678 90ab cdef 1234 5678 90ab cdef 1234 5678")
+                .unwrap(),
             "1234567890abcdef1234567890abcdef12345678"
         );
     }
@@ -201,7 +288,10 @@ mod tests {
     fn duplicate_rejected() {
         let mut kr = Keyring::new();
         kr.add(FP1, Trust::Full, "").unwrap();
-        assert!(matches!(kr.add(FP1, Trust::Full, ""), Err(ComponentError::Duplicate(_))));
+        assert!(matches!(
+            kr.add(FP1, Trust::Full, ""),
+            Err(ComponentError::Duplicate(_))
+        ));
     }
 
     #[test]
@@ -219,5 +309,24 @@ mod tests {
         let kid = Keyring::key_id_of("1234567890abcdef1234567890abcdef12345678");
         assert_eq!(kid.len(), 16);
         assert_eq!(kid, "90abcdef12345678");
+    }
+
+    #[test]
+    fn persistence_roundtrip() {
+        let path = std::env::temp_dir().join(format!("aptkey-{}", std::process::id()));
+        let mut kr = Keyring::new();
+        kr.add(FP1, Trust::Full, "release key").unwrap();
+        kr.save_to(&path).unwrap();
+        let loaded = Keyring::load_from(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.get(FP1).unwrap().trust, Trust::Full);
+        assert_eq!(loaded.get(FP1).unwrap().comment, "release key");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_missing_is_empty() {
+        let path = std::env::temp_dir().join("aptkey-nonexistent-xyz.db");
+        assert!(Keyring::load_from(&path).unwrap().is_empty());
     }
 }
