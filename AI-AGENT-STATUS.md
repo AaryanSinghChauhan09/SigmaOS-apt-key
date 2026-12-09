@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-apt-key
 - **Description:** GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired).
-- **Implementation:** Rust crate — 2 source file(s), ~485 LOC
+- **Implementation:** Rust crate — 2 source file(s), ~556 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 2
-- **Last commit:** docs: add AI-AGENT-STATUS.md (generated component status + agent rules) (9 hours ago)
+- **Last commit:** apt-key: resolve keys by key id, not just full fingerprint (2 hours ago)
 - **Working tree:** clean
 
 ## Connection status
