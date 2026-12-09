@@ -24,6 +24,9 @@ pub enum ComponentError {
     /// The key was not found in the keyring.
     #[error("key not found: {0}")]
     NotFound(String),
+    /// A short key id matched more than one key.
+    #[error("ambiguous key id: {0}")]
+    Ambiguous(String),
     /// Filesystem failure during persistence.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -97,20 +100,52 @@ impl Keyring {
         Self::default()
     }
 
-    /// Validate and normalise a fingerprint to lowercase 40-hex.
-    /// Accepts optional `0x` prefix and spaces/colons between groups.
-    pub fn normalize_fingerprint(raw: &str) -> ComponentResult<String> {
-        let cleaned: String = raw
-            .trim()
+    /// Strip `0x`, whitespace and colons, lowercase — the shared
+    /// normalisation for fingerprints and key ids.
+    fn normalize_hex(raw: &str) -> String {
+        raw.trim()
             .trim_start_matches("0x")
             .chars()
             .filter(|c| !c.is_whitespace() && *c != ':')
-            .collect();
-        let lower = cleaned.to_lowercase();
+            .collect::<String>()
+            .to_lowercase()
+    }
+
+    /// Validate and normalise a fingerprint to lowercase 40-hex.
+    /// Accepts optional `0x` prefix and spaces/colons between groups.
+    pub fn normalize_fingerprint(raw: &str) -> ComponentResult<String> {
+        let lower = Self::normalize_hex(raw);
         if lower.len() == 40 && lower.chars().all(|c| c.is_ascii_hexdigit()) {
             Ok(lower)
         } else {
             Err(ComponentError::InvalidFingerprint(raw.to_string()))
+        }
+    }
+
+    /// Resolve a fingerprint *or* key id to a canonical fingerprint,
+    /// like gpg/apt-key: a 40-hex fingerprint matches exactly; a shorter
+    /// hex string (4–39 chars, e.g. the 16-hex long key id) matches the
+    /// fingerprint suffix and must be unique.
+    pub fn resolve(&self, raw: &str) -> ComponentResult<String> {
+        let hex = Self::normalize_hex(raw);
+        if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(ComponentError::InvalidFingerprint(raw.to_string()));
+        }
+        if hex.len() == 40 {
+            return if self.keys.contains_key(&hex) {
+                Ok(hex)
+            } else {
+                Err(ComponentError::NotFound(hex))
+            };
+        }
+        if hex.len() < 4 {
+            return Err(ComponentError::InvalidFingerprint(raw.to_string()));
+        }
+        let matches: Vec<&String> = self.keys.keys().filter(|fp| fp.ends_with(&hex)).collect();
+        match matches.as_slice() {
+            [] => Err(ComponentError::NotFound(hex)),
+            [fp] => Ok((*fp).clone()),
+            _ => Err(ComponentError::Ambiguous(hex)),
         }
     }
 
@@ -150,24 +185,24 @@ impl Keyring {
         Ok(fp)
     }
 
-    /// Remove a key by fingerprint (any accepted form).
+    /// Remove a key by fingerprint or key id (any accepted form).
     pub fn remove(&mut self, fingerprint: &str) -> ComponentResult<()> {
-        let fp = Self::normalize_fingerprint(fingerprint)?;
+        let fp = self.resolve(fingerprint)?;
         self.keys
             .remove(&fp)
             .map(|_| ())
             .ok_or(ComponentError::NotFound(fp))
     }
 
-    /// Look up a key by fingerprint.
+    /// Look up a key by fingerprint or key id.
     pub fn get(&self, fingerprint: &str) -> Option<&Key> {
-        let fp = Self::normalize_fingerprint(fingerprint).ok()?;
+        let fp = self.resolve(fingerprint).ok()?;
         self.keys.get(&fp)
     }
 
-    /// Update a key's trust level.
+    /// Update a key's trust level by fingerprint or key id.
     pub fn set_trust(&mut self, fingerprint: &str, trust: Trust) -> ComponentResult<()> {
-        let fp = Self::normalize_fingerprint(fingerprint)?;
+        let fp = self.resolve(fingerprint)?;
         let k = self
             .keys
             .get_mut(&fp)
@@ -322,6 +357,42 @@ mod tests {
         assert_eq!(loaded.get(FP1).unwrap().trust, Trust::Full);
         assert_eq!(loaded.get(FP1).unwrap().comment, "release key");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn key_id_resolves_to_key() {
+        let mut kr = Keyring::new();
+        kr.add(FP1, Trust::Full, "").unwrap();
+        // 16-hex long key id = last 16 of the fingerprint
+        let kid = Keyring::key_id_of(&Keyring::normalize_fingerprint(FP1).unwrap());
+        assert!(kr.get(&kid).is_some());
+        assert!(kr.get(&kid[kid.len() - 8..]).is_some()); // short id = trailing hex
+        assert!(kr.set_trust(&kid, Trust::Ultimate).is_ok());
+        assert_eq!(kr.get(FP1).unwrap().trust, Trust::Ultimate);
+        kr.remove(&kid).unwrap();
+        assert!(kr.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_key_id_rejected() {
+        let mut kr = Keyring::new();
+        // two fingerprints sharing the 4-hex suffix "1234" but differing
+        // at the 5th-from-last char
+        kr.add("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1234", Trust::Full, "")
+            .unwrap();
+        kr.add("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1234", Trust::Full, "")
+            .unwrap();
+        // "1234" matches both → ambiguous; the longer "aa1234"/"bb1234"
+        // suffixes are unique
+        assert!(matches!(
+            kr.remove("1234"),
+            Err(ComponentError::Ambiguous(_))
+        ));
+        kr.remove("aa1234").unwrap();
+        assert_eq!(kr.len(), 1);
+        // with one key left, "1234" resolves uniquely again
+        kr.remove("1234").unwrap();
+        assert!(kr.is_empty());
     }
 
     #[test]
