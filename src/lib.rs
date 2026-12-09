@@ -278,6 +278,124 @@ impl Keyring {
     }
 }
 
+// ---------- trusted.gpg.d directory layout ----------
+
+/// On-disk format of a keyring file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFormat {
+    /// ASCII-armored (`-----BEGIN PGP ...`).
+    Armored,
+    /// Binary OpenPGP packet stream.
+    Binary,
+    /// Empty or unrecognized content.
+    Unknown,
+}
+
+/// A keyring file discovered in a `trusted.gpg.d`-style directory.
+#[derive(Debug, Clone)]
+pub struct KeyringFile {
+    /// Full path.
+    pub path: std::path::PathBuf,
+    /// File name.
+    pub name: String,
+    /// Detected content format.
+    pub format: KeyFormat,
+    /// Extension was not `.gpg`/`.asc` — apt ignores these.
+    pub unsupported_ext: bool,
+}
+
+/// Scans a Debian `trusted.gpg.d`-style directory for keyring files.
+/// Recognized extensions are `.gpg` (binary) and `.asc` (armored);
+/// anything else is reported with `unsupported_ext` set.
+pub fn scan_keyring_dir(dir: &std::path::Path) -> std::io::Result<Vec<KeyringFile>> {
+    let mut out = Vec::new();
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = ent.file_name().to_string_lossy().to_string();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let unsupported_ext = !matches!(ext.as_str(), "gpg" | "asc");
+        let head = std::fs::read(&path).unwrap_or_default();
+        let format = if head.starts_with(b"-----BEGIN PGP") {
+            KeyFormat::Armored
+        } else if head.is_empty() {
+            KeyFormat::Unknown
+        } else {
+            KeyFormat::Binary
+        };
+        out.push(KeyringFile {
+            path,
+            name,
+            format,
+            unsupported_ext,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Validates a keyring file base name per Debian convention
+/// (`debian-archive-keyring`, `ubuntu-archive-keyring`, ...):
+/// lowercase letters, digits, `-`, `_`, `.` — no path separators.
+pub fn valid_keyring_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+        && !name.starts_with('.')
+}
+
+/// Installs key material into a `trusted.gpg.d`-style directory:
+/// armored input gets `.asc`, binary gets `.gpg`. Writes via a temp
+/// file + rename so apt never sees a partial keyring.
+pub fn install_keyring(
+    dir: &std::path::Path,
+    name: &str,
+    armored: bool,
+    material: &[u8],
+) -> Result<std::path::PathBuf, ComponentError> {
+    if !valid_keyring_name(name) {
+        return Err(ComponentError::InvalidFingerprint(name.to_string()));
+    }
+    if material.is_empty() {
+        return Err(ComponentError::CorruptLine(0));
+    }
+    std::fs::create_dir_all(dir)?;
+    let ext = if armored { "asc" } else { "gpg" };
+    let final_path = dir.join(format!("{name}.{ext}"));
+    let tmp = dir.join(format!(".{name}.{ext}.tmp"));
+    std::fs::write(&tmp, material)?;
+    std::fs::rename(&tmp, &final_path)?;
+    Ok(final_path)
+}
+
+/// Removes a keyring file by base name, trying both `.asc` and `.gpg`.
+pub fn remove_keyring(dir: &std::path::Path, name: &str) -> Result<bool, ComponentError> {
+    if !valid_keyring_name(name) {
+        return Err(ComponentError::InvalidFingerprint(name.to_string()));
+    }
+    let mut removed = false;
+    for ext in ["asc", "gpg"] {
+        let p = dir.join(format!("{name}.{ext}"));
+        if p.exists() {
+            std::fs::remove_file(&p)?;
+            removed = true;
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +517,63 @@ mod tests {
     fn load_missing_is_empty() {
         let path = std::env::temp_dir().join("aptkey-nonexistent-xyz.db");
         assert!(Keyring::load_from(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn keyring_dir_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("aptkey-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // empty/missing dir scans clean
+        assert!(scan_keyring_dir(&dir.join("missing")).unwrap().is_empty());
+
+        // armored install -> .asc
+        let p = install_keyring(
+            &dir,
+            "test-repo",
+            true,
+            b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+        )
+        .unwrap();
+        assert!(p.ends_with("test-repo.asc"));
+        // binary install -> .gpg
+        install_keyring(&dir, "bin-repo", false, &[0x99, 0x00, 0x01]).unwrap();
+        // bogus extension is flagged, not fatal
+        std::fs::write(dir.join("notes.txt"), b"hi").unwrap();
+
+        let files = scan_keyring_dir(&dir).unwrap();
+        assert_eq!(files.len(), 3);
+        let by_name: std::collections::BTreeMap<_, _> =
+            files.iter().map(|f| (f.name.as_str(), f)).collect();
+        assert_eq!(by_name["test-repo.asc"].format, KeyFormat::Armored);
+        assert_eq!(by_name["bin-repo.gpg"].format, KeyFormat::Binary);
+        assert!(by_name["notes.txt"].unsupported_ext);
+        assert!(!by_name["test-repo.asc"].unsupported_ext);
+
+        // remove tries both extensions
+        assert!(remove_keyring(&dir, "test-repo").unwrap());
+        assert!(!remove_keyring(&dir, "test-repo").unwrap());
+        assert!(remove_keyring(&dir, "bin-repo").unwrap());
+        assert!(!remove_keyring(&dir, "nonexistent").unwrap());
+
+        // name validation
+        for bad in [
+            "",
+            ".hidden",
+            "UPPER",
+            "a/b",
+            "a b",
+            "x".repeat(200).as_str(),
+        ] {
+            assert!(!valid_keyring_name(bad), "{bad:?}");
+        }
+        assert!(valid_keyring_name("debian-archive-keyring"));
+        assert!(valid_keyring_name("ubuntu-archive-keyring_2023"));
+
+        // empty material rejected
+        assert!(install_keyring(&dir, "empty", true, b"").is_err());
+        assert!(install_keyring(&dir, "Bad Name", true, b"x").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
