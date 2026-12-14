@@ -21,18 +21,23 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: apt-key [--keyring PATH] <command>\n\
+const USAGE: &str = "usage: apt-key [--keyring PATH] <command>\n\
          \n\
          commands:\n\
          \x20 list                                   list keys\n\
          \x20 add <fingerprint> <trust> [comment]    add a key\n\
          \x20 remove <fingerprint>                   remove a key\n\
          \x20 trust <fingerprint> <trust>            change trust\n\
-         \x20 stats                                  keyring statistics"
-    );
+         \x20 stats                                  keyring statistics";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn split_args(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
@@ -72,7 +77,7 @@ fn parse_trust(s: &str) -> Result<Trust, ExitCode> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+        help();
     }
     let (path, rest) = match split_args(&args) {
         Ok(v) => v,
