@@ -1,6 +1,6 @@
 ---
 name: sigmaos-apt-key-maintenance
-description: Maintain SigmaOS-apt-key (system): GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired).
+description: "Maintain SigmaOS-apt-key (system): GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired)."
 ---
 
 # SigmaOS-apt-key Maintenance & Parity Skill
