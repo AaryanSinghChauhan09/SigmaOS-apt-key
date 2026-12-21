@@ -7,7 +7,7 @@ description = "GPG keyring fingerprint manager: add/remove/list keys, trust leve
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["apt-key", "sigmaos-apt-key"]
 depends_on = []
 
 [maturity]
