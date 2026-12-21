@@ -4,7 +4,7 @@ GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-ins
 
 ## Overview
 
-`SigmaOS-apt-key` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-apt-key` — GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired). It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
