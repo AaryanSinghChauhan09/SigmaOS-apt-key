@@ -4,7 +4,7 @@ GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-ins
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `apt-key`, `sigmaos-apt-key`
 - **Maturity:** Implemented
 - **Language:** rust
 
