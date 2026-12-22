@@ -2,7 +2,7 @@
 name = "apt-key"
 version = "0.1.0"
 edition = "2021"
-description = "SigmaOS SigmaOS-apt-key component - SigmaOS-native component"
+description = "GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired)."
 license = "GPL-3.0-or-later"
 repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-apt-key"
 
