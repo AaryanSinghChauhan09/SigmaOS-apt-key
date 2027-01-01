@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired).
- GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired).
+ SigmaOS component: GPG keyring fingerprint manager: add/remove/list keys, trust levels (apt-key-inspired).
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
