@@ -2,6 +2,7 @@
 
 - [Home](Home.md)
 - [apt-key_Wiki](apt-key_Wiki.md) — SigmaOS-apt-key Component Wiki
+- [Development-Plan](Development-Plan.md) — SigmaOS-apt-key — Development Plan
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-apt-key — Regression Matrix
 - [SIGMAOS-APT-KEY_Wiki](SIGMAOS-APT-KEY_Wiki.md) — SigmaOS-SigmaOS-apt-key Component Wiki
 
